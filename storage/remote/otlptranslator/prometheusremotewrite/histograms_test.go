@@ -19,6 +19,7 @@ package prometheusremotewrite
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/util/teststorage"
 )
@@ -762,6 +764,30 @@ func TestExponentialToNativeHistogram(t *testing.T) {
 	}
 }
 
+func TestExponentialToNativeHistogramNoRecordedValue(t *testing.T) {
+	pt := pmetric.NewExponentialHistogramDataPoint()
+	pt.SetCount(42)
+	pt.SetScale(2)
+	pt.SetZeroThreshold(0.5)
+	pt.SetZeroCount(7)
+	pt.SetFlags(pmetric.DefaultDataPointFlags.WithNoRecordedValue(true))
+	pt.Positive().SetOffset(-3)
+	pt.Positive().BucketCounts().FromRaw([]uint64{1, 2, 3})
+	pt.Negative().SetOffset(4)
+	pt.Negative().BucketCounts().FromRaw([]uint64{4, 5})
+
+	got, annots, err := exponentialToNativeHistogram(pt, pmetric.AggregationTemporalityDelta)
+	require.NoError(t, err)
+	require.Empty(t, annots)
+	require.Equal(t, uint64(value.StaleNaN), math.Float64bits(got.Sum))
+	got.Sum = 0
+	require.Equal(t, &histogram.Histogram{
+		Schema:           2,
+		ZeroThreshold:    0.5,
+		CounterResetHint: histogram.GaugeType,
+	}, got)
+}
+
 func validateHistogramCount(t *testing.T, h pmetric.HistogramDataPoint) {
 	actualCount := uint64(0)
 	for _, bucket := range h.BucketCounts().AsRaw() {
@@ -1339,6 +1365,24 @@ func TestHistogramToCustomBucketsHistogram(t *testing.T) {
 			validateNativeHistogramCount(t, got)
 		})
 	}
+}
+
+func TestHistogramToCustomBucketsHistogramNoRecordedValue(t *testing.T) {
+	pt := pmetric.NewHistogramDataPoint()
+	pt.SetCount(42)
+	pt.SetFlags(pmetric.DefaultDataPointFlags.WithNoRecordedValue(true))
+	pt.BucketCounts().FromRaw([]uint64{1, 2, 3})
+	pt.ExplicitBounds().FromRaw([]float64{0, 1, 2})
+
+	got, annots, err := explicitHistogramToCustomBucketsHistogram(pt, pmetric.AggregationTemporalityDelta)
+	require.NoError(t, err)
+	require.Empty(t, annots)
+	require.Equal(t, uint64(value.StaleNaN), math.Float64bits(got.Sum))
+	got.Sum = 0
+	require.Equal(t, &histogram.Histogram{
+		Schema:           histogram.CustomBucketsSchema,
+		CounterResetHint: histogram.GaugeType,
+	}, got)
 }
 
 func TestPrometheusConverter_addCustomBucketsHistogramDataPoints(t *testing.T) {
